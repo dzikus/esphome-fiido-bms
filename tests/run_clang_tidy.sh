@@ -46,16 +46,31 @@ if [[ ! -f "${db}" ]]; then
 fi
 
 python3 - "${db}" "${work}" <<'PY'
-import json, shlex, subprocess, sys
+import json, os, shlex, subprocess, sys
 
 db_path, work = sys.argv[1], sys.argv[2]
 entries = [e for e in json.load(open(db_path)) if '/components/fiido_bms/' in e['file']]
 if not entries:
     sys.exit('compile database holds no fiido_bms translation unit')
 
+
+def arguments(entry):
+    args = []
+    for a in shlex.split(entry['command']):
+        if a.startswith('@'):
+            with open(os.path.join(entry['directory'], a[1:])) as response:
+                args += shlex.split(response.read())
+        else:
+            args.append(a)
+    return args
+
+
 # clang does not carry the cross toolchain's own search paths; gcc reports them.
-gxx = shlex.split(entries[0]['command'])[0]
-probe = subprocess.run([gxx, '-E', '-x', 'c++', '-', '-v'], input='', capture_output=True, text=True).stderr
+# They depend on the target flags: -specs selects the C library.
+gxx, *flags = arguments(entries[0])
+target = [a for a in flags if a.startswith(('-m', '-specs=')) or a == '-fno-rtti']
+probe = subprocess.run([gxx, *target, '-E', '-x', 'c++', '-', '-v'],
+                       input='', capture_output=True, text=True, check=True).stderr
 system_includes, inside = [], False
 for line in probe.splitlines():
     if line.startswith('#include <...>'):
@@ -69,7 +84,7 @@ for line in probe.splitlines():
 gcc_only = {'-fstrict-volatile-bitfields', '-fno-tree-switch-conversion', '-freorder-blocks', '-mlongcalls'}
 out = []
 for e in entries:
-    args = [a for a in shlex.split(e['command']) if a not in gcc_only]
+    args = [a for a in arguments(e) if a not in gcc_only and not a.startswith(('-mtune=', '-specs='))]
     args[0] = 'clang++'
     extra = ['--target=riscv32-unknown-elf', '-nostdinc++', '-Wno-ignored-gch']
     for path in system_includes:
